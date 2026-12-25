@@ -1,0 +1,6 @@
+__pycache__/
+*.kml
+*.kmz
+*_raw.png
+*_enhanced.png
+*.pgw
