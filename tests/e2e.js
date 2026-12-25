@@ -63,7 +63,7 @@ function kml(n) {
     catch (e) { fail++; console.log('失敗  ' + name + '\n      ' + e.message.split('\n').slice(0, 6).join('\n      ')); if (SHOT) await page.screenshot({ path: path.join(SHOT, 'fail.png') }); }
     await ctx.close();
   }
-  const done = (p) => p.waitForFunction(() => document.getElementById('status').textContent.startsWith('清晰化完成'), null, { timeout: 30000 });
+  const done = (p) => p.waitForFunction(() => document.getElementById('status').textContent.startsWith('精細影像完成') || /^清晰化完成[^…]*$/.test(document.getElementById('status').textContent), null, { timeout: 30000 });
   const load = (p, name, body) => p.setInputFiles('#file', { name, mimeType: 'application/octet-stream', buffer: Buffer.from(body) });
   const count = (p) => p.evaluate(() => __app.cad.features.length);
   const shot = (p, n) => SHOT && p.screenshot({ path: path.join(SHOT, n + '.png') });
