@@ -59,7 +59,3 @@ input[type=search] { flex: 1; min-width: 0; padding: 7px 10px; min-height: 40px;
   #swipe .tag { top: calc(12px + env(safe-area-inset-top)); }
   #swipe .grip { top: 22%; }
 }
-
-.hint.warn { color: #8f3a00; }
-#aibadge { position: fixed; z-index: 950; bottom: 28px; left: 50%; transform: translateX(-50%); padding: 5px 12px; background: #a63c00; color: #fff; font-size: 14px; border-radius: 4px; pointer-events: none; white-space: nowrap; }
-@media (max-width: 640px) { #aibadge { bottom: auto; top: calc(48px + env(safe-area-inset-top)); left: auto; right: 10px; transform: none; font-size: 13px; } }
