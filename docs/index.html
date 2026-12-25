@@ -21,8 +21,10 @@
 </svg>
 <main id="map" aria-label="地圖"></main>
 <div id="swipe" role="slider" tabindex="0" aria-label="左右比對位置" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50" hidden>
-  <span class="tag left">原始</span><span class="grip" aria-hidden="true">◂▸</span><span class="tag right">清晰化</span>
+  <span class="tag left" id="tagL">原始</span><span class="grip" aria-hidden="true">◂▸</span><span class="tag right" id="tagR">清晰化</span>
 </div>
+
+<div id="aibadge" role="note" hidden>AI 推測細節，非真實影像</div>
 
 <section id="panel" aria-label="控制面板">
   <header>
@@ -39,6 +41,13 @@
     </div>
     <label class="row">清晰化強度 <input id="strength" type="range" min="0" max="100" value="100"></label>
     <label class="row">精細影像（較清楚，流量較大） <input id="fine" type="checkbox" checked></label>
+    <label class="row">AI 超解析（推測細節） <input id="ai" type="checkbox"></label>
+    <p class="hint warn" id="aierr" role="alert" hidden></p>
+    <div id="aibox" hidden>
+      <p class="hint warn">AI 會補畫推測的線條，可能與現場不符，請勿用來判斷界址、牆線或田埂。</p>
+      <p class="hint" id="aihint" hidden>目前層級還有更細的真實影像，不需 AI。放大到最細層級後才會啟用。<button id="aizoom" class="link" type="button">放大到可用層級</button></p>
+      <label class="row">比對左側 <select id="left"><option value="std">清晰化（無 AI）</option><option value="raw">原始</option></select></label>
+    </div>
 
     <h2>地籍圖</h2>
     <label class="file" for="file">選擇 KML／KMZ 檔</label>

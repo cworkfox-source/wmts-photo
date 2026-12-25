@@ -11,6 +11,7 @@
   L.control.scale({ imperial: false, position: 'bottomleft' }).addTo(map);
   L.control.attribution({ prefix: false, position: 'bottomleft' }).addTo(map);
   map.createPane('enh').style.zIndex = 250;
+  map.createPane('std').style.zIndex = 240; // 開啟 AI 時，供左側對照的一般清晰化
   map.createPane('cad').style.zIndex = 450;
   map.getPane('cad').style.pointerEvents = 'none';
 
@@ -49,6 +50,7 @@
 
   /* ---------- 清晰化 ---------- */
   const enhLayer = new CanvasOverlay(nowhere, { pane: 'enh', className: 'enh-canvas' });
+  const stdLayer = new CanvasOverlay(nowhere, { pane: 'std', className: 'enh-canvas' });
   let worker = null, job = 0, timer = 0;
   const waiting = new Map();
   try {
@@ -58,13 +60,13 @@
   } catch (e) { worker = null; } // 以 file:// 開啟時改在主執行緒計算
 
   // grab() 取得像素；資料直接移交 Worker 不複製，失敗時才重取
-  function runEnhance(id, grab, scale) {
-    const local = () => { const i = grab(), r = Enhance.enhance(i.data, i.width, i.height, { scale }); return { buf: r.data.buffer, width: r.width, height: r.height }; };
+  function runEnhance(id, grab, scale, opt) {
+    const local = () => { const i = grab(), r = Enhance.enhance(i.data, i.width, i.height, Object.assign({ scale }, opt)); return { buf: r.data.buffer, width: r.width, height: r.height }; };
     if (!worker) return new Promise((r) => setTimeout(() => r(local()), 0));
     return new Promise((r) => {
       const i = grab(), key = id + ':' + (++seq);
       waiting.set(key, (m) => r(m.error === 'worker' ? local() : m));
-      worker.postMessage({ id: key, buf: i.data.buffer, w: i.width, h: i.height, scale }, [i.data.buffer]);
+      worker.postMessage({ id: key, buf: i.data.buffer, w: i.width, h: i.height, scale, opt }, [i.data.buffer]);
     });
   }
   let seq = 0;
@@ -112,15 +114,15 @@
     const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
     const cx = cv.getContext('2d', { willReadFrequently: true });
     let calc = 0;
-    async function show() {
-      const t = performance.now(), r = await runEnhance(id, () => cx.getImageData(0, 0, w, h), scale);
+    async function show(layer = enhLayer, from = cx, sc = scale, opt = undefined) {
+      const t = performance.now(), r = await runEnhance(id, () => from.getImageData(0, 0, from.canvas.width, from.canvas.height), sc, opt);
       if (id !== job) return false;
       if (r.error) throw new Error(r.error);
       calc = performance.now() - t;
-      const c = enhLayer._canvas; c.width = r.width; c.height = r.height;
+      const c = layer._canvas; c.width = r.width; c.height = r.height;
       c.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(r.buf), r.width, r.height), 0, 0);
-      enhLayer.setBounds(bounds);
-      if (!map.hasLayer(enhLayer)) enhLayer.addTo(map);
+      layer.setBounds(bounds);
+      if (!map.hasLayer(layer)) layer.addTo(map);
       return true;
     }
     // 依序走訪某層級涵蓋畫面的圖磚；q＝該層級相對 sz 的倍數
@@ -153,11 +155,16 @@
         else if (seen(px / k, py / k, (px + s) / k, (py + s) / k)) list.push([tx, ty, px, py, s]);
       });
       const load = performance.now() - t0;
-      if (!await show()) return;
+      const useAi = aiReady() && !miss, key = [sz, x0, y0, w, h].join();
+      $('aihint').hidden = aiZoomOk();
+      if (useAi && !(ai.key === key && ai.done.size)) aiShown(false);
+      if (!await show(useAi && ai.key === key && ai.done.size ? stdLayer : enhLayer)) return;
       const first = performance.now() - t0, lack = miss ? '；' + miss + ' 張圖磚缺漏' : '';
       state.timing = { load, enhance: calc, total: first, w, h, scale };
       const msg = '清晰化完成 ' + sec(first) + '（運算 ' + sec(calc) + '，影像第 ' + sz + ' 級' + (zoom + RETINA > MAX_NATIVE ? '，已達影像最細層級' : '') + '）';
       // 第二階段：改抓細一級的真實影像，縮到相同大小
+      if (useAi) { await runAi(id, key, cv, show, sec); return; }
+      aiShown(false);
       if (!wantFine) { status(msg + lack, miss > 0); return; }
       if (!list.length) { state.fine = { total: first, enhance: calc, tiles: 0 }; status('精細影像完成 ' + sec(first) + '（取自第 ' + (sz + 1) + ' 級，運算 ' + sec(calc) + '）' + lack, miss > 0); return; }
       status(msg + '，載入精細影像…');
@@ -185,7 +192,72 @@
       if (id === job) { hideEnh(); status('清晰化失敗，目前顯示原始影像。', true); }
     }
   }
-  function hideEnh() { if (map.hasLayer(enhLayer)) map.removeLayer(enhLayer); }
+  function hideEnh() { for (const l of [enhLayer, stdLayer]) if (map.hasLayer(l)) map.removeLayer(l); aiShown(false); }
+
+  /* ---------- AI 超解析（選用） ---------- */
+  const ai = { on: false, ready: false, key: '', canvas: null, done: new Set() };
+  // 只在已是最細層級、且影像像素明顯少於螢幕像素時使用；否則有更細的真實影像可用
+  const aiZoomOk = () => { const k = Math.pow(2, MAX_NATIVE - map.getZoom()); return k <= 1 && (window.devicePixelRatio || 1) / k >= 1.9; };
+  const aiReady = () => ai.on && ai.ready && aiZoomOk();
+  function aiShown(v) {
+    $('aibadge').hidden = !v || state.mode === 'raw';
+    $('tagR').textContent = v ? 'AI 推測' : '清晰化';
+    $('tagL').textContent = v && $('left').value === 'std' ? '清晰化' : '原始';
+    map.getPane('std').style.display = v && state.mode !== 'raw' && $('left').value === 'std' ? '' : 'none';
+    ai.shown = v;
+  }
+  async function runAi(id, key, src, show, sec) {
+    const t = performance.now();
+    if (ai.key !== key) {
+      const c = document.createElement('canvas'); c.width = src.width * 2; c.height = src.height * 2;
+      const g = c.getContext('2d', { willReadFrequently: true }); g.imageSmoothingQuality = 'high'; g.drawImage(src, 0, 0, c.width, c.height);
+      Object.assign(ai, { key, canvas: c, done: new Set() });
+    }
+    const out = ai.canvas.getContext('2d'), s = map.getSize(), r = s.x / src.width;
+    const paint = async () => { // 色調與一般清晰化一致；AI 已銳化，不再加銳利化
+      if (!map.hasLayer(stdLayer) && !await show(stdLayer)) return false;
+      if (!await show(enhLayer, out, 1, { amount: 0 })) return false;
+      aiShown(true); return true;
+    };
+    let last = t;
+    try {
+      status('AI 超解析運算中…');
+      if (!await show(stdLayer)) return;
+      const ok = await AiSr.run(src, ai.canvas, {
+        done: ai.done, alive: () => id === job,
+        want: (x, y, bw, bh) => seen(x * r, y * r, (x + bw) * r, (y + bh) * r),
+        step: async (n, total) => {
+          status('AI 超解析運算中… ' + n + '/' + total + ' 塊');
+          if (n < total && performance.now() - last > 1200) { await paint(); last = performance.now(); }
+        },
+      });
+      if (!ok || id !== job || !await paint()) return;
+      state.ai = { total: performance.now() - t, blocks: ai.done.size };
+      status('AI 超解析完成 ' + sec(state.ai.total) + '（推測細節，非真實影像）');
+    } catch (e) {
+      if (id !== job) return;
+      aiOff('AI 超解析失敗，已改回一般清晰化。可能是顯示晶片或記憶體不足。');
+    }
+  }
+  function aiOff(msg) { ai.on = false; ai.key = ''; $('ai').checked = false; $('aibox').hidden = true; aiShown(false); schedule(); if (msg) { setTimeout(() => { $('aierr').textContent = msg; $('aierr').hidden = false; }, 0); } }
+  const script = (src) => new Promise((ok, no) => { const e = document.createElement('script'); e.src = src; e.onload = ok; e.onerror = () => no(new Error('模型檔下載失敗，請檢查網路')); document.head.append(e); });
+  let loading = null;
+  $('ai').onchange = async () => {
+    $('aierr').hidden = true;
+    ai.on = $('ai').checked; $('aibox').hidden = !ai.on; $('aihint').hidden = aiZoomOk();
+    if (!ai.on) { aiShown(false); if (map.hasLayer(stdLayer)) map.removeLayer(stdLayer); schedule(); return; }
+    if (!state.cors) { aiOff('影像服務不允許讀取像素，無法使用 AI 超解析。'); return; }
+    if (!ai.ready) {
+      cancel(); status('下載 AI 模型（約 3 MB，僅第一次）…');
+      try {
+        loading = loading || (async () => { await script('vendor/tfjs/tf-core.min.js'); await script('vendor/tfjs/tf-backend-webgl.min.js'); await script('ai/model.js'); await script('ai/sr.js'); await AiSr.init(); })();
+        await loading; ai.ready = true;
+      } catch (e) { loading = null; aiOff('無法啟用 AI 超解析：' + e.message); return; }
+    }
+    schedule();
+  };
+  $('left').onchange = () => aiShown(!!ai.shown);
+  $('aizoom').onclick = () => { let z = map.getZoom(); while (z < 22 && !((window.devicePixelRatio || 1) / Math.pow(2, MAX_NATIVE - z) >= 1.9 && z >= MAX_NATIVE)) z++; map.setZoom(z); };
   function cancel() { job++; clearTimeout(timer); for (const im of pending) { im.onload = im.onerror = null; im.src = ''; } pending = new Set(); }
   function schedule() { cancel(); timer = setTimeout(enhanceView, 60); }
 
@@ -203,6 +275,7 @@
     state.mode = m;
     for (const b of document.querySelectorAll('[data-mode]')) b.setAttribute('aria-pressed', String(b.dataset.mode === m));
     $('swipe').hidden = m !== 'cmp';
+    aiShown(!!ai.shown);
     clip();
     if (m === 'raw') { cancel(); if (state.cors) status('顯示原始影像'); } else if (state.cors) schedule();
   }
