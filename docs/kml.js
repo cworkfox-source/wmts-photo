@@ -84,7 +84,8 @@
     for (const n of ['LineString', 'LinearRing', 'Point']) for (const g of els(pm, n)) {
       if (n === 'LinearRing' && /BoundaryIs$/.test(g.parentNode.localName)) continue;
       const c = els(g, 'coordinates')[0], r = c ? parseCoords(c.textContent) : [];
-      if (n === 'Point' ? r.length >= 2 : r.length >= 4) parts.push({ type: n === 'Point' ? 'point' : 'line', rings: [r] });
+      if (n === 'Point' ? r.length >= 2 : r.length >= 4) // 獨立的 LinearRing 視為宗地面，才能點選內部
+        parts.push({ type: n === 'Point' ? 'point' : n === 'LinearRing' && r.length >= 6 ? 'polygon' : 'line', rings: [r] });
     }
     return parts;
   }

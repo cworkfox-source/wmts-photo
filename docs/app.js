@@ -75,6 +75,7 @@
     const w = x1 - x0, h = y1 - y0;
     if (w < 8 || h < 8) return;
     status('清晰化處理中…');
+    const t0 = performance.now(); let t1 = t0;
     const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
     const cx = cv.getContext('2d', { willReadFrequently: true }), miss = [], jobs = [];
     for (let ty = Math.floor(y0 / 256); ty * 256 < y1; ty++) for (let tx = Math.floor(x0 / 256); tx * 256 < x1; tx++) {
@@ -87,6 +88,7 @@
     }
     await Promise.all(jobs);
     if (id !== job) return;
+    t1 = performance.now();
     if (miss.length === jobs.length) { hideEnh(); status('此範圍或此縮放層級取不到影像，請稍後再試或縮小地圖。', true); return; }
     let r, scale;
     try {
@@ -102,7 +104,9 @@
     for (const [x, y] of miss) o.clearRect(x * scale, y * scale, 256 * scale, 256 * scale);
     enhLayer.setBounds(L.latLngBounds(map.unproject([x0, y0], sz), map.unproject([x1, y1], sz)));
     if (!map.hasLayer(enhLayer)) enhLayer.addTo(map);
-    status('清晰化完成（影像第 ' + sz + ' 級' + (zoom + RETINA > MAX_NATIVE ? '，已達影像最細層級' : '') + '）'
+    const sec = (v) => (v / 1000).toFixed(1) + ' 秒';
+    state.timing = { load: t1 - t0, enhance: performance.now() - t1, w, h, scale };
+    status('清晰化完成，運算 ' + sec(state.timing.enhance) + '、下載圖磚 ' + sec(state.timing.load) + '（影像第 ' + sz + ' 級' + (zoom + RETINA > MAX_NATIVE ? '，已達影像最細層級' : '') + '）'
       + (miss.length ? '；' + miss.length + ' 張圖磚缺漏' : ''), miss.length > 0);
   }
   function hideEnh() { if (map.hasLayer(enhLayer)) map.removeLayer(enhLayer); }
@@ -285,9 +289,10 @@
     if (f) {
       const t = document.createElement('strong'); t.textContent = labelOf(f) || f.name || '（未命名）'; box.append(t);
       const dl = document.createElement('dl');
-      for (const k of Object.keys(f.props)) {
+      const rows = Object.assign({ 來源檔: f.src }, f.props);
+      for (const k of Object.keys(rows)) {
         const dt = document.createElement('dt'), dd = document.createElement('dd');
-        dt.textContent = k; dd.textContent = f.props[k]; dl.append(dt, dd);
+        dt.textContent = k; dd.textContent = rows[k]; dl.append(dt, dd);
       }
       if (dl.children.length) box.append(dl);
       fold(false); box.scrollIntoView({ block: 'nearest' });
@@ -308,7 +313,7 @@
     $('field').value = old && (old === NAME || keys.has(old)) ? old : named || !guess ? NAME : guess;
     $('tm2row').hidden = !cad.tm2;
     $('cad').hidden = !cad.features.length;
-    $('cadinfo').textContent = [cad.names.join('、') + '：共 ' + cad.features.length.toLocaleString() + ' 筆圖形',
+    $('cadinfo').textContent = [(cad.names.length > 3 ? cad.names.slice(0, 3).join('、') + ' 等 ' + cad.names.length + ' 個檔案' : cad.names.join('、')) + '：共 ' + cad.features.length.toLocaleString() + ' 筆圖形',
       cad.tm2 && '座標不是經緯度，判定為 TWD97 TM2，已轉換；若位置偏移請檢查中央經線或原始坐標系統',
       cad.outside && '⚠ ' + cad.outside + ' 筆不在臺灣範圍，可能是坐標系統或經緯度順序有誤',
       cad.bad && '⚠ ' + cad.bad + ' 筆格式錯誤，未載入',
@@ -322,7 +327,7 @@
     map.fitBounds(cad.bounds, { maxZoom: 20, animate: false, paddingTopLeft: [20, 20], paddingBottomRight: wide ? [p.width + 30, 20] : [20, p.height + 10] });
   }
   function append(r, name) {
-    for (const f of r.features) { f.tm2 = r.tm2; cad.features.push(f); }
+    for (const f of r.features) { f.tm2 = r.tm2; f.src = name; cad.features.push(f); }
     cad.tm2 = cad.tm2 || r.tm2; cad.bad += r.bad; cad.empty += r.empty; cad.names.push(name);
     for (const n of r.notes) if (!cad.notes.includes(n)) cad.notes.push(n);
   }
@@ -366,9 +371,12 @@
   $('find').onsubmit = (e) => {
     e.preventDefault();
     const q = $('q').value.trim(); if (!q) return;
-    const f = cad.features.find((g) => labelOf(g) === q) || cad.features.find((g) => labelOf(g).includes(q));
+    let hits = cad.features.filter((g) => labelOf(g) === q);
+    if (!hits.length) hits = cad.features.filter((g) => labelOf(g).includes(q));
+    const f = hits[(hits.indexOf(cad.sel) + 1) % hits.length]; // 地號會跨段重複，再按一次看下一筆
     if (!f) { status('找不到「' + q + '」', true); return; }
     $('q').blur(); select(f);
+    if (hits.length > 1) { const p = document.createElement('p'); p.className = 'hint'; p.textContent = '符合 ' + hits.length + ' 筆，目前第 ' + (hits.indexOf(f) + 1) + ' 筆；再按「尋找」看下一筆'; $('info').append(p); }
     map.fitBounds(L.latLngBounds(toLL(f.box[0], f.box[3]), toLL(f.box[2], f.box[1])), { maxZoom: 20, animate: false });
   };
   map.on('moveend zoomend resize', draw);

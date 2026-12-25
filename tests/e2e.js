@@ -82,7 +82,7 @@ function kml(n) {
     await p.evaluate(() => document.querySelector('[data-mode=enh]').click());
     await p.mouse.click(q[0], q[1]);
     await p.waitForSelector('#info strong');
-    assert.match(await p.textContent('#info'), /22-0.*地號22段名模擬段/);
+    assert.match(await p.textContent('#info'), /22-0.*地號22段名模擬段/s);
     assert.equal(await p.evaluate(() => window.__xss), undefined);
     await p.evaluate(() => document.querySelector('[data-mode=cmp]').click());
     if (!ctx) {
@@ -144,6 +144,14 @@ function kml(n) {
     console.log('      大範圍重繪 ' + ms.toFixed(0) + ' 毫秒');
     await p.fill('#q', '30000-4'); await p.click('#find button'); await p.waitForSelector('#info strong');
     assert.match(await p.textContent('#info strong'), /30000-4/); fs.unlinkSync('/tmp/wmts-big.kml');
+  });
+  await run('只有 LinearRing 的宗地可點選內部；重複地號逐筆尋找', {}, async (p) => {
+    const ring = (i) => '<Placemark><name>7</name><LinearRing><coordinates>' + cell(i, 0).map((c) => c.join(',')).join(' ') + '</coordinates></LinearRing></Placemark>';
+    await p.setInputFiles('#file', [0, 1].map((i) => ({ name: '段' + i + '.kml', mimeType: 'text/xml', buffer: Buffer.from('<kml>' + ring(i) + '</kml>') })));
+    await p.waitForFunction(() => __app.cad.features.length === 2);
+    assert(await p.evaluate(([x, y]) => !!__app.pick(L.latLng(y, x)), [LON + DX / 2, LAT + DY / 2]));
+    await p.fill('#q', '7'); await p.click('#find button'); assert.match(await p.textContent('#info'), /段0.*第 1 筆/);
+    await p.click('#find button'); assert.match(await p.textContent('#info'), /段1.*第 2 筆/);
   });
   await run('示範地籍', {}, async (p) => { await p.click('#demo'); await p.waitForFunction(() => __app.cad.features.length === 36); await done(p); });
   await run('圖磚不允許跨網域讀取：改用簡易銳化', { tiles: 'nocors' }, async (p) => {
