@@ -2,7 +2,7 @@
 
 用法：
   pip install opencv-python-headless numpy
-  python tools/enhance.py 西經度 南緯度 東經度 北緯度 [--zoom 19] [--out 輸出檔名前綴]
+  python tools/enhance.py 西經度 南緯度 東經度 北緯度 [--zoom 20] [--out 輸出檔名前綴]
   python tools/enhance.py --image 輸入圖檔 [--out 輸出檔名前綴]
 
 依範圍下載時，輸出 *_raw.png、*_enhanced.png 與 .pgw（EPSG:3857），可直接加入 QGIS。
@@ -53,7 +53,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("bbox", nargs="*", type=float, help="西經度 南緯度 東經度 北緯度")
     p.add_argument("--image")
-    p.add_argument("--zoom", type=int, default=19)
+    p.add_argument("--zoom", type=int, default=20)
     p.add_argument("--out", default="photo")
     a = p.parse_args()
     out = Path(a.out)

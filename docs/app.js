@@ -2,7 +2,7 @@
   'use strict';
   const $ = (id) => document.getElementById(id);
   const TILE = 'https://wmts.nlsc.gov.tw/wmts/PHOTO2/default/EPSG:3857/{z}/{y}/{x}';
-  const MAX_NATIVE = 19;
+  const MAX_NATIVE = 20; // 2026-12-25 實測：第 20 級有影像，第 21 級回傳空白
   const RETINA = window.devicePixelRatio >= 1.5 ? 1 : 0; // 高解析螢幕改抓細一級的圖磚
   const url = (z, x, y) => TILE.replace('{z}', z).replace('{y}', y).replace('{x}', x);
 
@@ -80,7 +80,10 @@
     for (let ty = Math.floor(y0 / 256); ty * 256 < y1; ty++) for (let tx = Math.floor(x0 / 256); tx * 256 < x1; tx++) {
       jobs.push(loadImg(url(sz, tx, ty), true).then(
         (im) => cx.drawImage(im, tx * 256 - x0, ty * 256 - y0, 256, 256),
-        () => miss.push([tx * 256 - x0, ty * 256 - y0])));
+        // 缺圖時以上一級的四分之一補上
+        () => loadImg(url(sz - 1, tx >> 1, ty >> 1), true).then(
+          (im) => cx.drawImage(im, (tx & 1) * 128, (ty & 1) * 128, 128, 128, tx * 256 - x0, ty * 256 - y0, 256, 256),
+          () => miss.push([tx * 256 - x0, ty * 256 - y0]))));
     }
     await Promise.all(jobs);
     if (id !== job) return;

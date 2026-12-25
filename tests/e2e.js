@@ -56,7 +56,7 @@ function kml(n) {
     page.on('request', (r) => { const u = r.url(); if (!/^(http:\/\/localhost|https:\/\/wmts\.nlsc\.gov\.tw|data:|blob:|file:)/.test(u) || r.method() !== 'GET') outside.push(r.method() + ' ' + u); });
     await page.route('https://wmts.nlsc.gov.tw/**', (rt) => {
       const m = /EPSG:3857\/(\d+)\/(\d+)\/(\d+)/.exec(rt.request().url());
-      if (opt.tiles === 'down' || !m || +m[1] > 19) return rt.abort();
+      if (opt.tiles === 'down' || !m || +m[1] > (opt.max || 20)) return rt.abort();
       return rt.fulfill({ body: tile(+m[1], +m[3], +m[2]), contentType: 'image/png', headers: { 'access-control-allow-origin': opt.tiles === 'nocors' ? 'https://other.example' : '*' } });
     });
     try { await page.goto(opt.url || base); await fn(page); assert.deepStrictEqual(errs, []); console.log('通過  ' + name); }
@@ -110,9 +110,13 @@ function kml(n) {
     console.log('      中位偏差 ' + med.toFixed(2) + ' 螢幕像素（' + r.length + ' 點）');
     assert(r.length > 5 && Math.abs(med) < 1.5);
   });
-  await run('放大超過第 19 級不要求更細圖磚', {}, async (p) => {
-    await load(p, 'a.kml', kml(4)); await p.evaluate(() => __app.map.setZoom(21, { animate: false })); await done(p);
-    assert.match(await p.textContent('#status'), /第 19 級，已達影像最細層級/); await shot(p, 'zoom21');
+  await run('放大超過第 20 級不要求更細圖磚', {}, async (p) => {
+    await load(p, 'a.kml', kml(4)); await p.evaluate(() => __app.map.setZoom(22, { animate: false })); await done(p);
+    assert.match(await p.textContent('#status'), /第 20 級，已達影像最細層級/); await shot(p, 'zoom22');
+  });
+  await run('第 20 級缺圖時以第 19 級補上', { max: 19 }, async (p) => {
+    await load(p, 'a.kml', kml(4)); await p.evaluate(() => __app.map.setZoom(20, { animate: false })); await done(p);
+    assert.doesNotMatch(await p.textContent('#status'), /缺漏/);
   });
   await run('KMZ、Big5、TWD97 TM2、錯誤檔案', {}, async (p) => {
     await load(p, 'a.kmz', zipSync({ 'doc.kml': strToU8(kml(9)) })); await p.waitForFunction(() => __app.cad.features.length === 9);

@@ -26,6 +26,10 @@ Windows 也可下載倉庫後直接點開 `docs/index.html`。
 - 坐標若為未轉換的 TWD97 TM2，會自動判定並轉換（中央經線可選 121°／119°）。TWD67 無法自動辨識，須先轉換。
 - 不支援 GroundOverlay（影像圖層）與 NetworkLink（外部連結），遇到時會提示。
 
+## 影像
+
+2026-12-25 實測：PHOTO2 最細為第 20 級（第 21 級回傳空白），伺服器允許跨網域讀取像素。影像上的「NLSC 年份」浮水印為圖磚原有。
+
 ## 清晰化
 
 `bilateralFilter(5,20,5)` → Lanczos 放大 2 倍 → LAB 的 L 通道 CLAHE（2.0，8×8）→ L 通道 unsharp（0.8，sigma＝倍率）。
@@ -39,4 +43,4 @@ python tests/parity.py                                   # 網頁演算法與 Op
 NODE_PATH=$(npm root -g) node tests/e2e.js [截圖資料夾]  # 瀏覽器驗收（需 Playwright）
 ```
 
-測試一律使用模擬圖磚與虛構 KML。第三方元件：Leaflet 1.9.4（BSD-2-Clause）、fflate 0.8.4（MIT）。
+以上測試使用模擬圖磚與虛構 KML。第三方元件：Leaflet 1.9.4（BSD-2-Clause）、fflate 0.8.4（MIT）。
