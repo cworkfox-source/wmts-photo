@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<!-- 只准連到本站與國土測繪中心圖磚；connect-src 'none' 讓網頁無法把 KML 傳出去 -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: blob: https://wmts.nlsc.gov.tw; style-src 'self' 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>正射影像 × 地籍圖套疊</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23203a33'/%3E%3Cpath d='M6 9l11-3 9 5-2 13-12 2-6-6zM17 6l-3 20M7 17l18 0' fill='none' stroke='%23ffd84a' stroke-width='2'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="vendor/leaflet/leaflet.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <filter id="sharpen" x="0" y="0" width="1" height="1" color-interpolation-filters="sRGB">
+    <feConvolveMatrix order="3" kernelMatrix="0 -0.4 0 -0.4 2.6 -0.4 0 -0.4 0" edgeMode="duplicate" preserveAlpha="true"/>
+    <feComponentTransfer><feFuncR type="linear" slope="1.2" intercept="-0.08"/><feFuncG type="linear" slope="1.2" intercept="-0.08"/><feFuncB type="linear" slope="1.2" intercept="-0.08"/></feComponentTransfer>
+  </filter>
+</svg>
+<main id="map" aria-label="地圖"></main>
+<div id="swipe" role="slider" tabindex="0" aria-label="左右比對位置" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50" hidden>
+  <span class="tag left">原始</span><span class="grip" aria-hidden="true">◂▸</span><span class="tag right">清晰化</span>
+</div>
+
+<section id="panel" aria-label="控制面板">
+  <header>
+    <h1>正射影像 × 地籍圖套疊</h1>
+    <button id="fold" type="button" aria-expanded="true" aria-controls="body">收合</button>
+  </header>
+  <p id="status" role="status">正在連線影像服務…</p>
+  <div id="body">
+    <h2>影像</h2>
+    <div class="seg" role="group" aria-label="影像顯示方式">
+      <button type="button" data-mode="raw" aria-pressed="false">原始</button>
+      <button type="button" data-mode="enh" aria-pressed="false">清晰化</button>
+      <button type="button" data-mode="cmp" aria-pressed="true">左右比對</button>
+    </div>
+    <label class="row">清晰化強度 <input id="strength" type="range" min="0" max="100" value="100"></label>
+
+    <h2>地籍圖</h2>
+    <label class="file" for="file">選擇 KML／KMZ 檔</label>
+    <input id="file" type="file" multiple>
+    <p class="hint">檔案只在這台裝置的瀏覽器內讀取，不會上傳。關閉網頁後需重新選擇。</p>
+    <button id="demo" class="link" type="button">沒有檔案？載入示範地籍（虛構）</button>
+    <div id="cad" hidden>
+      <p id="cadinfo"></p>
+      <label class="row" id="tm2row" hidden>TWD97 中央經線
+        <select id="lon0"><option value="121">121°（臺灣本島）</option><option value="119">119°（澎湖、金門、馬祖）</option></select></label>
+      <label class="row">顯示地籍線 <input id="show" type="checkbox" checked></label>
+      <label class="row">線條顏色
+        <select id="color"><option value="#ffe14a">黃</option><option value="#ff5a4d">紅</option><option value="#4de1ff">青</option><option value="#ffffff">白</option></select></label>
+      <label class="row">線條粗細 <input id="width" type="range" min="1" max="5" step="0.5" value="2"></label>
+      <label class="row">標註欄位 <select id="field"></select></label>
+      <form id="find" class="row"><input id="q" type="search" placeholder="輸入標註內容，如地號" aria-label="尋找標註內容" enterkeyhint="search"><button type="submit">尋找</button></form>
+      <div class="acts"><button id="fit" type="button">縮放至全部</button><button id="clear" type="button">移除地籍圖</button></div>
+    </div>
+    <div id="info" hidden></div>
+    <p class="hint">僅供輔助判讀，不得作為量測、鑑界或權利認定依據。清晰化只提升視覺對比，不會增加影像原有的解析度。</p>
+  </div>
+</section>
+<script src="vendor/leaflet/leaflet.js"></script>
+<script src="vendor/fflate/fflate.js"></script>
+<script src="enhance.js"></script>
+<script src="kml.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
