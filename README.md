@@ -39,6 +39,21 @@ Windows 也可下載倉庫後直接點開 `docs/index.html`。
 
 以目前畫面為單位計算，移動地圖後明暗可能略變。若圖磚伺服器不允許跨網域讀取像素（CORS），會自動改用較弱的簡易銳化。
 
+## AI 超解析（推測細節）
+
+選用功能，預設關閉。開啟後才下載模型（約 3 MB），以 WebGPU（不支援時用 WebGL）在本機運算，影像不外傳。僅在已放大到影像最細層級、沒有更細的真實影像時作用。
+
+**結果是推測，不是真實影像，請勿用來判斷界址、牆線或田埂。** 以第 19 級推算第 20 級，再與 12 處真實第 20 級影像比對：
+
+| 方法 | PSNR | 與真實細節的相關性 | 漏失的真實邊緣 |
+|---|---|---|---|
+| 單純放大（Lanczos） | 33.97 | 0.785 | 2.8% |
+| AI（本站採用的設定） | 31.38 | 0.736 | 5.0% |
+
+12 處中 AI 的相關性全部低於單純放大；農地上會畫出不存在的細線。
+
+模型為 Real-ESRGAN 的 realesr-general-x4v3（BSD-3-Clause），轉檔方式見 `tools/build_ai_model.py`。
+
 ## 測試
 
 ```sh
@@ -46,4 +61,4 @@ python tests/parity.py                                   # 網頁演算法與 Op
 NODE_PATH=$(npm root -g) node tests/e2e.js [截圖資料夾]  # 瀏覽器驗收（需 Playwright）
 ```
 
-以上測試使用模擬圖磚與虛構 KML。第三方元件：Leaflet 1.9.4（BSD-2-Clause）、fflate 0.8.4（MIT）。
+以上測試使用模擬圖磚與虛構 KML。第三方元件：Leaflet 1.9.4（BSD-2-Clause）、fflate 0.8.4（MIT）、TensorFlow.js 4.22.0（Apache-2.0）、Real-ESRGAN 權重（BSD-3-Clause）。

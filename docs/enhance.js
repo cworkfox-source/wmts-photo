@@ -167,7 +167,7 @@
     root.onmessage = (e) => {
       const m = e.data;
       try {
-        const r = enhance(new Uint8ClampedArray(m.buf), m.w, m.h, { scale: m.scale });
+        const r = enhance(new Uint8ClampedArray(m.buf), m.w, m.h, Object.assign({ scale: m.scale }, m.opt));
         root.postMessage({ id: m.id, buf: r.data.buffer, width: r.width, height: r.height }, [r.data.buffer]);
       } catch (err) { root.postMessage({ id: m.id, error: String(err) }); }
     };
