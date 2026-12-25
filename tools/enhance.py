@@ -21,14 +21,17 @@ URL = "https://wmts.nlsc.gov.tw/wmts/PHOTO2/default/EPSG:3857/{z}/{y}/{x}"
 HALF = math.pi * 6378137
 
 
-def enhance(bgr, scale=2, clip=2.0, amount=0.8):
-    img = cv2.bilateralFilter(bgr, 5, 20, 5)
+def enhance(bgr, scale=1, clip=2.0, mix=0.6, amount=0.7):
     if scale != 1:
-        img = cv2.resize(img, None, fx=scale, fy=scale, interpolation=cv2.INTER_LANCZOS4)
-    l, a, b = cv2.split(cv2.cvtColor(img, cv2.COLOR_BGR2LAB))
-    l = cv2.createCLAHE(clip, (8, 8)).apply(l)
-    l = cv2.addWeighted(l, 1 + amount, cv2.GaussianBlur(l, (0, 0), scale), -amount, 0)
-    return cv2.cvtColor(cv2.merge([l, a, b]), cv2.COLOR_LAB2BGR)
+        bgr = cv2.resize(bgr, None, fx=scale, fy=scale, interpolation=cv2.INTER_LANCZOS4)
+    y8 = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+    y = y8.astype(np.float32)
+    t = y * (1 - mix) + cv2.createCLAHE(clip, (8, 8)).apply(y8) * mix
+    k = 6 * scale + 1
+    d = t + amount * (t - cv2.GaussianBlur(t, (k, k), scale)) - y
+    # 亮部、暗部的調整量遞減，避免過白與死黑
+    d = np.where(d > 0, d * np.minimum(1, (255 - y) / 90), d * np.minimum(1, y / 60))
+    return np.clip(np.rint(bgr + d[..., None]), 0, 255).astype(np.uint8)
 
 
 def lonlat_to_px(lon, lat, z):
@@ -78,7 +81,7 @@ def main():
             canvas[(y - ty0) * 256:(y - ty0 + 1) * 256, (x - tx0) * 256:(x - tx0 + 1) * 256] = t
     raw = canvas[y0 - ty0 * 256:y1 - ty0 * 256, x0 - tx0 * 256:x1 - tx0 * 256]
     res = 2 * HALF / (256 * 2**a.zoom)
-    for name, img, r in (("raw", raw, res), ("enhanced", enhance(raw), res / 2)):
+    for name, img, r in (("raw", raw, res), ("enhanced", enhance(raw), res)):
         save(out.with_name(f"{out.name}_{name}.png"), img)
         left, top = -HALF + x0 * res, HALF - y0 * res
         out.with_name(f"{out.name}_{name}.pgw").write_text(

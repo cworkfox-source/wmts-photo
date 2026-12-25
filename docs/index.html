@@ -8,6 +8,7 @@
 <meta name="referrer" content="strict-origin-when-cross-origin">
 <title>正射影像 × 地籍圖套疊</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23203a33'/%3E%3Cpath d='M6 9l11-3 9 5-2 13-12 2-6-6zM17 6l-3 20M7 17l18 0' fill='none' stroke='%23ffd84a' stroke-width='2'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://wmts.nlsc.gov.tw" crossorigin>
 <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
 <link rel="stylesheet" href="style.css">
 </head>
@@ -37,6 +38,7 @@
       <button type="button" data-mode="cmp" aria-pressed="true">左右比對</button>
     </div>
     <label class="row">清晰化強度 <input id="strength" type="range" min="0" max="100" value="100"></label>
+    <label class="row">精細影像（較清楚，流量較大） <input id="fine" type="checkbox" checked></label>
 
     <h2>地籍圖</h2>
     <label class="file" for="file">選擇 KML／KMZ 檔</label>
@@ -56,7 +58,7 @@
       <div class="acts"><button id="fit" type="button">縮放至全部</button><button id="clear" type="button">移除地籍圖</button></div>
     </div>
     <div id="info" hidden></div>
-    <p class="hint">僅供輔助判讀，不得作為量測、鑑界或權利認定依據。清晰化只提升視覺對比，不會增加影像原有的解析度。</p>
+    <p class="hint">僅供輔助判讀，不得作為量測、鑑界或權利認定依據。清晰化調整對比，並在可取得時改用細一級的真實影像；不會憑空產生細節。</p>
   </div>
 </section>
 <script src="vendor/leaflet/leaflet.js"></script>

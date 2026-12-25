@@ -57,60 +57,137 @@
     worker.onerror = () => { worker = null; for (const f of waiting.values()) f({ error: 'worker' }); waiting.clear(); };
   } catch (e) { worker = null; } // 以 file:// 開啟時改在主執行緒計算
 
-  function runEnhance(id, img, scale) {
-    const local = () => { const r = Enhance.enhance(img.data, img.width, img.height, { scale }); return { buf: r.data.buffer, width: r.width, height: r.height }; };
-    if (!worker) return new Promise((r) => setTimeout(() => r(local()), 20));
+  // grab() 取得像素；資料直接移交 Worker 不複製，失敗時才重取
+  function runEnhance(id, grab, scale) {
+    const local = () => { const i = grab(), r = Enhance.enhance(i.data, i.width, i.height, { scale }); return { buf: r.data.buffer, width: r.width, height: r.height }; };
+    if (!worker) return new Promise((r) => setTimeout(() => r(local()), 0));
     return new Promise((r) => {
-      waiting.set(id, (m) => r(m.error === 'worker' ? local() : m));
-      worker.postMessage({ id, buf: img.data.slice().buffer, w: img.width, h: img.height, scale });
+      const i = grab(), key = id + ':' + (++seq);
+      waiting.set(key, (m) => r(m.error === 'worker' ? local() : m));
+      worker.postMessage({ id: key, buf: i.data.buffer, w: i.width, h: i.height, scale }, [i.data.buffer]);
     });
   }
+  let seq = 0;
+
+  // 最近用過的圖磚留在記憶體，平移、返回時不必重抓
+  const cache = new Map();
+  function cachedTile(z, x, y) {
+    const k = z + '/' + y + '/' + x;
+    let p = cache.get(k);
+    if (p) cache.delete(k);
+    else { p = loadImg(url(z, x, y), true); p.catch(() => cache.delete(k)); }
+    cache.set(k, p);
+    if (cache.size > 120) cache.delete(cache.keys().next().value);
+    return p;
+  }
+  let pending = new Set(); // 精細圖磚下載中；移動地圖時取消，讓出頻寬
+  const fineCache = new Map(); // 已下載的精細圖磚；平移時沿用，只補新露出的部分
+  function fineTile(z, x, y) {
+    const im = new Image(); im.crossOrigin = 'anonymous'; pending.add(im);
+    return new Promise((ok, no) => { im.onload = () => {
+      pending.delete(im); fineCache.set(z + '/' + y + '/' + x, im);
+      if (fineCache.size > 400) fineCache.delete(fineCache.keys().next().value);
+      ok(im);
+    }; im.onerror = () => { pending.delete(im); no(new Error('load')); }; im.src = url(z, x, y); });
+  }
+  // 某區塊（畫面座標）是否看得到清晰化影像：排除比對線左側與控制面板遮住的部分
+  function seen(l, t, r, b) {
+    const s = map.getSize(), p = $('panel').getBoundingClientRect();
+    if (r <= (state.mode === 'cmp' ? s.x * state.split : 0) || b <= 0 || l >= s.x || t >= s.y) return false;
+    return !(l >= p.left && Math.min(r, s.x) <= p.right && t >= p.top && Math.min(b, s.y) <= p.bottom);
+  }
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   async function enhanceView() {
     if (!state.cors || state.mode === 'raw') return;
-    const id = ++job, zoom = map.getZoom(), sz = Math.min(MAX_NATIVE, zoom + RETINA), k = Math.pow(2, sz - zoom);
+    const id = job, t0 = performance.now(), zoom = map.getZoom(), sz = Math.min(MAX_NATIVE, zoom + RETINA), k = Math.pow(2, sz - zoom);
     const pb = map.getPixelBounds(), n = Math.pow(2, sz);
     const x0 = Math.floor(pb.min.x * k), y0 = Math.max(0, Math.floor(pb.min.y * k));
     const x1 = Math.ceil(pb.max.x * k), y1 = Math.min(n * 256, Math.ceil(pb.max.y * k));
     const w = x1 - x0, h = y1 - y0;
     if (w < 8 || h < 8) return;
-    status('清晰化處理中…');
-    const t0 = performance.now(); let t1 = t0;
+    // 只有影像像素明顯少於螢幕像素時才放大；其餘放大了螢幕也顯示不出來
+    const scale = (window.devicePixelRatio || 1) / k >= 1.9 && w * h * 4 <= 14e6 ? 2 : 1;
+    const bounds = L.latLngBounds(map.unproject([x0, y0], sz), map.unproject([x1, y1], sz));
     const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
-    const cx = cv.getContext('2d', { willReadFrequently: true }), miss = [], jobs = [];
-    for (let ty = Math.floor(y0 / 256); ty * 256 < y1; ty++) for (let tx = Math.floor(x0 / 256); tx * 256 < x1; tx++) {
-      jobs.push(loadImg(url(sz, tx, ty), true).then(
-        (im) => cx.drawImage(im, tx * 256 - x0, ty * 256 - y0, 256, 256),
-        // 缺圖時以上一級的四分之一補上
-        () => loadImg(url(sz - 1, tx >> 1, ty >> 1), true).then(
-          (im) => cx.drawImage(im, (tx & 1) * 128, (ty & 1) * 128, 128, 128, tx * 256 - x0, ty * 256 - y0, 256, 256),
-          () => miss.push([tx * 256 - x0, ty * 256 - y0]))));
+    const cx = cv.getContext('2d', { willReadFrequently: true });
+    let calc = 0;
+    async function show() {
+      const t = performance.now(), r = await runEnhance(id, () => cx.getImageData(0, 0, w, h), scale);
+      if (id !== job) return false;
+      if (r.error) throw new Error(r.error);
+      calc = performance.now() - t;
+      const c = enhLayer._canvas; c.width = r.width; c.height = r.height;
+      c.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(r.buf), r.width, r.height), 0, 0);
+      enhLayer.setBounds(bounds);
+      if (!map.hasLayer(enhLayer)) enhLayer.addTo(map);
+      return true;
     }
-    await Promise.all(jobs);
-    if (id !== job) return;
-    t1 = performance.now();
-    if (miss.length === jobs.length) { hideEnh(); status('此範圍或此縮放層級取不到影像，請稍後再試或縮小地圖。', true); return; }
-    let r, scale;
-    try {
-      const img = cx.getImageData(0, 0, w, h);
-      scale = w * h * 4 <= 14e6 ? 2 : 1; // 避開 iOS 畫布約 1,677 萬像素上限
-      r = await runEnhance(id, img, scale);
-    } catch (e) { r = { error: String(e) }; }
-    if (id !== job) return;
-    if (r.error) { hideEnh(); status('清晰化失敗，目前顯示原始影像。', true); return; }
-    const c = enhLayer._canvas; c.width = r.width; c.height = r.height;
-    const o = c.getContext('2d');
-    o.putImageData(new ImageData(new Uint8ClampedArray(r.buf), r.width, r.height), 0, 0);
-    for (const [x, y] of miss) o.clearRect(x * scale, y * scale, 256 * scale, 256 * scale);
-    enhLayer.setBounds(L.latLngBounds(map.unproject([x0, y0], sz), map.unproject([x1, y1], sz)));
-    if (!map.hasLayer(enhLayer)) enhLayer.addTo(map);
+    // 依序走訪某層級涵蓋畫面的圖磚；q＝該層級相對 sz 的倍數
+    const eachTile = (z, q, fn) => {
+      const out = [], s = 256 / q;
+      for (let ty = Math.floor(y0 / s); ty * s < y1; ty++) for (let tx = Math.floor(x0 / s); tx * s < x1; tx++) out.push(fn(tx, ty, tx * s - x0, ty * s - y0, s));
+      return out;
+    };
     const sec = (v) => (v / 1000).toFixed(1) + ' 秒';
-    state.timing = { load: t1 - t0, enhance: performance.now() - t1, w, h, scale };
-    status('清晰化完成，運算 ' + sec(state.timing.enhance) + '、下載圖磚 ' + sec(state.timing.load) + '（影像第 ' + sz + ' 級' + (zoom + RETINA > MAX_NATIVE ? '，已達影像最細層級' : '') + '）'
-      + (miss.length ? '；' + miss.length + ' 張圖磚缺漏' : ''), miss.length > 0);
+    status('清晰化處理中…');
+    try {
+      // 第一階段：用畫面已載入的圖磚，盡快顯示
+      let got = 0, miss = 0;
+      const jobs = eachTile(sz, 1, (tx, ty, px, py, s) => cachedTile(sz, tx, ty).then(
+        (im) => { cx.drawImage(im, px, py, s, s); got++; },
+        () => cachedTile(sz - 1, tx >> 1, ty >> 1).then( // 缺圖時以上一級的四分之一補上
+          (im) => { cx.drawImage(im, (tx & 1) * 128, (ty & 1) * 128, 128, 128, px, py, s, s); got++; }, () => { miss++; })));
+      const all = Promise.all(jobs);
+      let ready = false; all.then(() => { ready = true; });
+      await Promise.race([all, sleep(400)]);
+      if (id !== job) return;
+      if (!ready && got >= jobs.length / 2) await show(); // 網路慢時先處理已到的部分
+      await all;
+      if (id !== job) return;
+      if (!got) { hideEnh(); status('此範圍或此縮放層級取不到影像，請稍後再試或縮小地圖。', true); return; }
+      const wantFine = sz < MAX_NATIVE && zoom >= 14 && $('fine').checked, list = [];
+      if (wantFine) eachTile(sz + 1, 2, (tx, ty, px, py, s) => {
+        const im = fineCache.get((sz + 1) + '/' + ty + '/' + tx);
+        if (im) cx.drawImage(im, px, py, s, s);
+        else if (seen(px / k, py / k, (px + s) / k, (py + s) / k)) list.push([tx, ty, px, py, s]);
+      });
+      const load = performance.now() - t0;
+      if (!await show()) return;
+      const first = performance.now() - t0, lack = miss ? '；' + miss + ' 張圖磚缺漏' : '';
+      state.timing = { load, enhance: calc, total: first, w, h, scale };
+      const msg = '清晰化完成 ' + sec(first) + '（運算 ' + sec(calc) + '，影像第 ' + sz + ' 級' + (zoom + RETINA > MAX_NATIVE ? '，已達影像最細層級' : '') + '）';
+      // 第二階段：改抓細一級的真實影像，縮到相同大小
+      if (!wantFine) { status(msg + lack, miss > 0); return; }
+      if (!list.length) { state.fine = { total: first, enhance: calc, tiles: 0 }; status('精細影像完成 ' + sec(first) + '（取自第 ' + (sz + 1) + ' 級，運算 ' + sec(calc) + '）' + lack, miss > 0); return; }
+      status(msg + '，載入精細影像…');
+      await sleep(150);
+      if (id !== job) return;
+      let fine = 0, shown = 0, finished = false;
+      const far = (q) => Math.hypot(q[2] + 64 - w / 2, q[3] + 64 - h / 2);
+      list.sort((p, q) => far(p) - far(q)); // 由畫面中心向外
+      const rest = Promise.all(list.map(([tx, ty, px, py, s]) => fineTile(sz + 1, tx, ty).then((im) => { cx.drawImage(im, px, py, s, s); fine++; }, () => {}))).then(() => { finished = true; });
+      while (!finished) { // 尚未到齊前，每 0.8 秒先更新已到的部分
+        await Promise.race([rest, sleep(800)]);
+        if (id !== job) return;
+        if (!finished && fine > shown) {
+          shown = fine;
+          if (!await show()) return;
+          state.partial = state.partial || performance.now() - t0;
+          status(msg + '，載入精細影像… ' + fine + '/' + list.length);
+        }
+      }
+      if (!fine) { status(msg + lack, miss > 0); return; }
+      if (!await show()) return;
+      state.fine = { total: performance.now() - t0, enhance: calc, tiles: list.length };
+      status('精細影像完成 ' + sec(state.fine.total) + '（取自第 ' + (sz + 1) + ' 級，運算 ' + sec(calc) + '）' + lack, miss > 0);
+    } catch (e) {
+      if (id === job) { hideEnh(); status('清晰化失敗，目前顯示原始影像。', true); }
+    }
   }
   function hideEnh() { if (map.hasLayer(enhLayer)) map.removeLayer(enhLayer); }
-  function schedule() { job++; clearTimeout(timer); timer = setTimeout(enhanceView, 250); }
+  function cancel() { job++; clearTimeout(timer); for (const im of pending) { im.onload = im.onerror = null; im.src = ''; } pending = new Set(); }
+  function schedule() { cancel(); timer = setTimeout(enhanceView, 60); }
 
   function clip() {
     const p = map.getPane('enh');
@@ -127,17 +204,23 @@
     for (const b of document.querySelectorAll('[data-mode]')) b.setAttribute('aria-pressed', String(b.dataset.mode === m));
     $('swipe').hidden = m !== 'cmp';
     clip();
-    if (m === 'raw') { job++; if (state.cors) status('顯示原始影像'); } else if (state.cors) schedule();
+    if (m === 'raw') { cancel(); if (state.cors) status('顯示原始影像'); } else if (state.cors) schedule();
   }
   for (const b of document.querySelectorAll('[data-mode]')) b.onclick = () => setMode(b.dataset.mode);
   $('strength').oninput = clip;
+  $('fine').onchange = schedule;
   const sw = $('swipe');
   const setSplit = (v) => { state.split = Math.min(0.97, Math.max(0.03, v)); clip(); };
   sw.onpointerdown = (e) => { sw.setPointerCapture(e.pointerId); e.preventDefault(); sw.focus({ preventScroll: true }); };
   sw.onpointermove = (e) => { if (sw.hasPointerCapture(e.pointerId)) setSplit(e.clientX / map.getSize().x); };
+  sw.onpointerup = sw.onkeyup = schedule; // 比對線移動後補上新露出的精細影像
   sw.onkeydown = (e) => { const d = { ArrowLeft: -0.02, ArrowRight: 0.02 }[e.key]; if (d) { setSplit(state.split + d); e.preventDefault(); } };
   map.on('move zoomend resize', clip);
   map.on('moveend resize', schedule);
+  if (window.ResizeObserver) { // 面板收合後，補上原本被遮住的部分
+    let last = 0;
+    new ResizeObserver(() => { const h = $('panel').offsetHeight; if (h < last - 60) schedule(); last = h; }).observe($('panel'));
+  }
 
   /* ---------- 地籍圖 ---------- */
   const cad = { features: [], raw: [], sel: null, tm2: false, notes: [], bad: 0, empty: 0, bounds: null, names: [] };
@@ -349,7 +432,7 @@
       } catch (x) { errs.push(f.name + '：' + (x && x.message || x)); }
     }
     if (ok) refresh(true);
-    if (errs.length) { clearTimeout(timer); job++; status('無法載入 ' + errs.join('；'), true); }
+    if (errs.length) { cancel(); status('無法載入 ' + errs.join('；'), true); }
     else { status('地籍圖載入完成'); schedule(); }
   };
   $('demo').onclick = async () => {
@@ -385,17 +468,17 @@
   function fold(v) { $('panel').classList.toggle('folded', v); $('fold').textContent = v ? '展開' : '收合'; $('fold').setAttribute('aria-expanded', String(!v)); }
   $('fold').onclick = () => fold(!$('panel').classList.contains('folded'));
 
-  /* ---------- 啟動：先確認圖磚能否讀取像素（CORS） ---------- */
+  /* ---------- 啟動：直接載入底圖，同時確認圖磚能否讀取像素（CORS） ---------- */
   (async function start() {
-    setMode(state.mode);
+    state.cors = true;
+    const base = tileLayer('tilePane').addTo(map);
+    setMode(state.mode); schedule();
     const probe = url(8, 213, 110);
-    try { await loadImg(probe, true); state.cors = true; } catch (e) {
-      state.cors = false;
-      try { await loadImg(probe + '?nocors', false); state.reach = true; } catch (e2) { state.reach = false; }
-    }
+    try { await loadImg(probe, true); return; } catch (e) { state.cors = false; }
+    cancel(); hideEnh(); map.removeLayer(base);
+    try { await loadImg(probe + '?nocors', false); state.reach = true; } catch (e2) { state.reach = false; }
     tileLayer('tilePane').addTo(map);
-    if (state.cors) { schedule(); return; }
-    const fb = tileLayer('enh'); fb.addTo(map); map.getPane('enh').classList.add('fallback-sharp');
+    tileLayer('enh').addTo(map); map.getPane('enh').classList.add('fallback-sharp');
     status(state.reach ? '影像服務不允許讀取像素，改用簡易銳化（效果較弱）。' : '連不上國土測繪中心影像服務；地籍圖仍可載入。請檢查網路後重新整理。', true);
   })();
   window.__app = { map, state, cad, pick, enhLayer }; // 供自動測試使用

@@ -38,7 +38,8 @@
   function parseCoords(text) {
     const out = [];
     for (const tok of text.trim().split(/\s+/)) {
-      const c = tok.split(','), x = parseFloat(c[0]), y = parseFloat(c[1]);
+      const i = tok.indexOf(','); if (i < 0) continue;
+      const x = parseFloat(tok), y = parseFloat(tok.slice(i + 1)); // parseFloat 遇逗號即停
       if (Number.isFinite(x) && Number.isFinite(y)) out.push(x, y);
     }
     return out;
@@ -90,6 +91,27 @@
     return parts;
   }
 
+  // 常見的簡單宗地（單一環、無 CDATA／跳脫字元／說明欄）直接掃描字串，免建 DOM。
+  // 結構有任何不符即回傳 null，改走完整解析。
+  const SIMPLE = /^<Placemark(?:\s[^>]*)?>([\s\S]*?)(<Polygon>\s*(?:<(?:extrude|tessellate|altitudeMode)>[^<]*<\/\w+>\s*)*<outerBoundaryIs>\s*<LinearRing>|<LinearRing>)\s*(?:<(?:extrude|tessellate|altitudeMode)>[^<]*<\/\w+>\s*)*<coordinates>([^<]*)<\/coordinates>\s*<\/LinearRing>(?:\s*<\/outerBoundaryIs>\s*<\/Polygon>)?([\s\S]*)<\/Placemark>$/;
+  function quick(s) {
+    if (s.includes('&') || s.includes('<!') || s.includes('<desc') || s.includes('Multi') || s.includes('displayName')) return null;
+    const m = SIMPLE.exec(s);
+    if (!m) return null;
+    const rest = m[1] + m[4];
+    if (rest.includes('<coordinates') || rest.includes('BoundaryIs')) return null;
+    const r = parseCoords(m[3]);
+    if (r.length < 6) return null;
+    const p = {};
+    let e;
+    const sd = /<SimpleData name="([^"]*)">([^<]*)<\/SimpleData>|<Data name="([^"]*)">\s*<value>([^<]*)<\/value>\s*<\/Data>/g;
+    let cnt = 0;
+    while ((e = sd.exec(rest))) { p[e[1] === undefined ? e[3] : e[1]] = (e[1] === undefined ? e[4] : e[2]).trim(); cnt++; }
+    if (cnt !== (rest.match(/<(?:Simple)?Data[\s>]/g) || []).length) return null;
+    const nm = /<name>([^<]*)<\/name>/.exec(rest);
+    return { name: nm ? nm[1].trim() : '', props: p, parts: [{ type: 'polygon', rings: [r] }] };
+  }
+
   const idle = () => new Promise((r) => setTimeout(r, 0));
 
   async function parseKml(text, onProgress) {
@@ -123,6 +145,13 @@
       if (end < 0) { res.bad++; break; }
       const s = text.slice(m.index, end + close.length);
       re.lastIndex = end + close.length;
+      const f = quick(s);
+      if (f) {
+        if (batch.length) await flush(re.lastIndex); // 保持檔內順序
+        res.features.push(f);
+        if ((res.features.length & 1023) === 0 && performance.now() - last > 60) { onProgress && onProgress(re.lastIndex / text.length); await idle(); last = performance.now(); }
+        continue;
+      }
       batch.push(s); size += s.length;
       if (size > 4e5) await flush(re.lastIndex);
     }

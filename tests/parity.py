@@ -22,10 +22,7 @@ for w, h, scale in ((400, 320, 2), (391, 277, 2), (300, 200, 1)):
         i.write_bytes(cv2.cvtColor(img, cv2.COLOR_BGR2RGBA).tobytes())
         subprocess.run(["node", "-e", JS, str(ROOT / "docs/enhance.js"), str(i), str(o), str(w), str(h), str(scale)], check=True)
         js = np.frombuffer(o.read_bytes(), np.uint8).reshape(h * scale, w * scale, 4)
-    js, ref = cv2.cvtColor(js, cv2.COLOR_RGBA2BGR), enhance(img, scale)
-    rgb = np.abs(js.astype(int) - ref)
-    light = np.abs(cv2.cvtColor(js, cv2.COLOR_BGR2LAB)[..., 0].astype(int) - cv2.cvtColor(ref, cv2.COLOR_BGR2LAB)[..., 0])
-    print(f"{w}x{h} x{scale}: RGB 平均差 {rgb.mean():.2f}、最大 {rgb.max()}；亮度平均差 {light.mean():.2f}、99.9 百分位 {np.percentile(light, 99.9):.0f}（0–255）")
-    # 各階段單獨比對差異至多 1 階；此處殘差來自 L 取整後被 CLAHE 放大，以及 OpenCV 對 a、b 的 8 位元量化
-    assert rgb.mean() < 1.5 and np.percentile(light, 99.9) <= 12
+    d = np.abs(cv2.cvtColor(js, cv2.COLOR_RGBA2BGR).astype(int) - enhance(img, scale))
+    print(f"{w}x{h} x{scale}: 平均差 {d.mean():.3f}、99.9 百分位 {np.percentile(d, 99.9):.0f}、最大 {d.max()}（0–255）")
+    assert d.mean() < 0.5 and np.percentile(d, 99.9) <= 3
 print("通過")
