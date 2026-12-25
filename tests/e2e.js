@@ -134,12 +134,12 @@ function kml(n) {
     const ai = []; p.on('request', (r) => { if (/\/(ai|tfjs)\//.test(r.url())) ai.push(r.url()); });
     await p.route('**/ai/sr.js', async (rt) => rt.fulfill({ contentType: 'text/javascript', body: fs.readFileSync(path.join(DOCS, 'ai/sr.js'), 'utf8')
       // 替身：跳過 GPU，回傳紅色塊，方便辨識位置
-      .replace('async function init() {', 'async function init() { return;').replace('async function block(rgba) {', 'async function block(rgba) { self.__n = (self.__n || 0) + 1; const z = new Float32Array(BLOCK * BLOCK * 12); for (let i = 0; i < z.length; i += 3) z[i] = 0.8; return z;') }));
+      .replace('async function init(prefer) {', 'async function init(prefer) { return;').replace('async function block(rgba) {', 'async function block(rgba) { self.__n = (self.__n || 0) + 1; const z = new Float32Array(BLOCK * BLOCK * 12); for (let i = 0; i < z.length; i += 3) z[i] = 0.8; return z;').replace('root.tf.getBackend()', "'webgl'") }));
     await load(p, 'a.kml', kml(36)); await done(p);
     assert.equal(ai.length, 0, '未開啟就下載了模型');
     await p.evaluate(() => __app.map.setView([23.0, 120.22], 18, { animate: false }));
     await p.check('#ai'); await p.waitForSelector('#aihint:not([hidden])'); await done(p);
-    assert.equal(ai.length, 4); assert(await p.isHidden('#aibadge')); assert.equal(await p.evaluate(() => self.__n), undefined);
+    assert(ai.length >= 4 && ai.length <= 5); assert(await p.isHidden('#aibadge')); assert.equal(await p.evaluate(() => self.__n), undefined);
     await p.click('#aizoom'); await p.waitForFunction(() => /^AI 超解析完成/.test(document.getElementById('status').textContent), null, { timeout: 30000 });
     assert.equal(await p.evaluate(() => __app.map.getZoom()), 21);
     assert(await p.isVisible('#aibadge')); assert.equal(await p.textContent('#tagR'), 'AI 推測'); assert.equal(await p.textContent('#tagL'), '清晰化');
@@ -151,15 +151,18 @@ function kml(n) {
     await p.click('[data-mode=enh]'); await p.waitForFunction((n) => self.__n > n && /^AI 超解析完成/.test(document.getElementById('status').textContent), n1);
     const n2 = await p.evaluate(() => self.__n); await p.click('[data-mode=cmp]'); await p.selectOption('#left', 'raw'); await p.waitForTimeout(700);
     assert.equal(await p.evaluate(() => self.__n), n2); assert.equal(await p.textContent('#tagL'), '原始');
+    // 平移：沿用算過的區塊，只補新露出的
+    await p.evaluate(() => { __app.state.ai = null; __app.map.panBy([40, 0], { animate: false }); }); await p.waitForFunction(() => __app.state.ai);
+    const n3 = await p.evaluate(() => self.__n); assert(n3 - n2 < n2 / 2, '平移重算過多 ' + (n3 - n2) + '/' + n2); console.log('      全畫面 ' + n2 + ' 塊；平移後新算 ' + (n3 - n2) + ' 塊');
     // 縮小離開可用層級、再關閉
     await p.evaluate(() => __app.map.setZoom(19, { animate: false })); await done(p); assert(await p.isHidden('#aibadge'));
     await p.evaluate(() => __app.map.setZoom(21, { animate: false })); await p.waitForSelector('#aibadge:not([hidden])');
     await p.uncheck('#ai'); await done(p); assert(await p.isHidden('#aibadge')); assert.equal(await p.textContent('#tagR'), '清晰化');
   });
   await run('AI 超解析：裝置不支援時退回清晰化', {}, async (p) => {
-    await p.evaluate(() => { const g = HTMLCanvasElement.prototype.getContext; HTMLCanvasElement.prototype.getContext = function (t, ...a) { return /webgl/.test(t) ? null : g.call(this, t, ...a); }; if (self.OffscreenCanvas) OffscreenCanvas.prototype.getContext = () => null; });
+    await p.evaluate(() => { const g = HTMLCanvasElement.prototype.getContext; HTMLCanvasElement.prototype.getContext = function (t, ...a) { return /webgl/.test(t) ? null : g.call(this, t, ...a); }; Object.defineProperty(navigator, 'gpu', { value: undefined }); if (self.OffscreenCanvas) OffscreenCanvas.prototype.getContext = () => null; });
     await done(p); await p.check('#ai', { force: true }).catch(() => {}); await p.waitForSelector('#aierr:not([hidden])', { timeout: 20000 });
-    assert.match(await p.textContent('#aierr'), /無法啟用.*WebGL/); assert(!(await p.isChecked('#ai'))); await done(p);
+    assert.match(await p.textContent('#aierr'), /無法啟用.*WebGPU 或 WebGL/); assert(!(await p.isChecked('#ai'))); await done(p);
   });
   await run('KMZ、Big5、TWD97 TM2、錯誤檔案', {}, async (p) => {
     await load(p, 'a.kmz', zipSync({ 'doc.kml': strToU8(kml(9)) })); await p.waitForFunction(() => __app.cad.features.length === 9);

@@ -155,15 +155,15 @@
         else if (seen(px / k, py / k, (px + s) / k, (py + s) / k)) list.push([tx, ty, px, py, s]);
       });
       const load = performance.now() - t0;
-      const useAi = aiReady() && !miss, key = [sz, x0, y0, w, h].join();
+      const useAi = aiReady() && !miss, keep = useAi && ai.shown; // 已在顯示 AI 時，先保留舊結果
       $('aihint').hidden = aiZoomOk();
-      if (useAi && !(ai.key === key && ai.done.size)) aiShown(false);
-      if (!await show(useAi && ai.key === key && ai.done.size ? stdLayer : enhLayer)) return;
+      if (!keep) aiShown(false);
+      if (!await show(keep ? stdLayer : enhLayer)) return;
       const first = performance.now() - t0, lack = miss ? '；' + miss + ' 張圖磚缺漏' : '';
       state.timing = { load, enhance: calc, total: first, w, h, scale };
       const msg = '清晰化完成 ' + sec(first) + '（運算 ' + sec(calc) + '，影像第 ' + sz + ' 級' + (zoom + RETINA > MAX_NATIVE ? '，已達影像最細層級' : '') + '）';
       // 第二階段：改抓細一級的真實影像，縮到相同大小
-      if (useAi) { await runAi(id, key, cv, show, sec); return; }
+      if (useAi) { await runAi(id, sz, { x: x0, y: y0, w, h }, cv, show, sec, keep); return; }
       aiShown(false);
       if (!wantFine) { status(msg + lack, miss > 0); return; }
       if (!list.length) { state.fine = { total: first, enhance: calc, tiles: 0 }; status('精細影像完成 ' + sec(first) + '（取自第 ' + (sz + 1) + ' 級，運算 ' + sec(calc) + '）' + lack, miss > 0); return; }
@@ -195,7 +195,7 @@
   function hideEnh() { for (const l of [enhLayer, stdLayer]) if (map.hasLayer(l)) map.removeLayer(l); aiShown(false); }
 
   /* ---------- AI 超解析（選用） ---------- */
-  const ai = { on: false, ready: false, key: '', canvas: null, done: new Set() };
+  const ai = { on: false, ready: false };
   // 只在已是最細層級、且影像像素明顯少於螢幕像素時使用；否則有更細的真實影像可用
   const aiZoomOk = () => { const k = Math.pow(2, MAX_NATIVE - map.getZoom()); return k <= 1 && (window.devicePixelRatio || 1) / k >= 1.9; };
   const aiReady = () => ai.on && ai.ready && aiZoomOk();
@@ -206,40 +206,41 @@
     map.getPane('std').style.display = v && state.mode !== 'raw' && $('left').value === 'std' ? '' : 'none';
     ai.shown = v;
   }
-  async function runAi(id, key, src, show, sec) {
-    const t = performance.now();
-    if (ai.key !== key) {
-      const c = document.createElement('canvas'); c.width = src.width * 2; c.height = src.height * 2;
-      const g = c.getContext('2d', { willReadFrequently: true }); g.imageSmoothingQuality = 'high'; g.drawImage(src, 0, 0, c.width, c.height);
-      Object.assign(ai, { key, canvas: c, done: new Set() });
-    }
-    const out = ai.canvas.getContext('2d'), s = map.getSize(), r = s.x / src.width;
+  async function runAi(id, sz, view, src, show, sec, keep) {
+    const t = performance.now(), s = map.getSize(), r = s.x / view.w;
+    const c = document.createElement('canvas'); c.width = view.w * 2; c.height = view.h * 2;
+    const out = c.getContext('2d', { willReadFrequently: true }); out.imageSmoothingQuality = 'high'; out.drawImage(src, 0, 0, c.width, c.height);
     const paint = async () => { // 色調與一般清晰化一致；AI 已銳化，不再加銳利化
-      if (!map.hasLayer(stdLayer) && !await show(stdLayer)) return false;
       if (!await show(enhLayer, out, 1, { amount: 0 })) return false;
       aiShown(true); return true;
     };
-    let last = t;
     try {
-      status('AI 超解析運算中…');
-      if (!await show(stdLayer)) return;
-      const ok = await AiSr.run(src, ai.canvas, {
-        done: ai.done, alive: () => id === job,
+      if (!keep && !await show(stdLayer)) return;
+      // 來源取整張圖磚：畫面邊緣的塊才有真實的鄰近像素，結果也才能沿用
+      const tx0 = Math.floor(view.x / 256), ty0 = Math.floor(view.y / 256), tx1 = Math.ceil((view.x + view.w) / 256), ty1 = Math.ceil((view.y + view.h) / 256);
+      const full = document.createElement('canvas'); full.width = (tx1 - tx0) * 256; full.height = (ty1 - ty0) * 256;
+      const fx = full.getContext('2d'), jobs = [];
+      for (let y = ty0; y < ty1; y++) for (let x = tx0; x < tx1; x++) jobs.push(cachedTile(sz, x, y).then((im) => fx.drawImage(im, (x - tx0) * 256, (y - ty0) * 256)));
+      await Promise.all(jobs);
+      let last = 0, fresh = 0;
+      const ok = await AiSr.run(full, tx0 * 256, ty0 * 256, view, c, {
+        level: sz, alive: () => id === job,
         want: (x, y, bw, bh) => seen(x * r, y * r, (x + bw) * r, (y + bh) * r),
-        step: async (n, total) => {
-          status('AI 超解析運算中… ' + n + '/' + total + ' 塊');
-          if (n < total && performance.now() - last > 1200) { await paint(); last = performance.now(); }
+        ready: async (cached, total) => { fresh = total; if (cached || !total) await paint(); if (total && id === job) status('AI 超解析運算中… 0/' + total + ' 塊'); },
+        step: async (n, total) => { // 第一塊立即顯示，之後約每秒更新
+          if (n === total || performance.now() - last > 1000) { await paint(); last = performance.now(); }
+          if (id === job) status('AI 超解析運算中… ' + n + '/' + total + ' 塊');
         },
       });
-      if (!ok || id !== job || !await paint()) return;
-      state.ai = { total: performance.now() - t, blocks: ai.done.size };
-      status('AI 超解析完成 ' + sec(state.ai.total) + '（推測細節，非真實影像）');
+      if (!ok || id !== job) return;
+      state.ai = { total: performance.now() - t, blocks: fresh, backend: AiSr.backend() };
+      status('AI 超解析完成 ' + sec(state.ai.total) + '（新算 ' + fresh + ' 塊，' + (state.ai.backend === 'webgpu' ? 'WebGPU' : 'WebGL') + '；推測細節，非真實影像）');
     } catch (e) {
       if (id !== job) return;
       aiOff('AI 超解析失敗，已改回一般清晰化。可能是顯示晶片或記憶體不足。');
     }
   }
-  function aiOff(msg) { ai.on = false; ai.key = ''; $('ai').checked = false; $('aibox').hidden = true; aiShown(false); schedule(); if (msg) { setTimeout(() => { $('aierr').textContent = msg; $('aierr').hidden = false; }, 0); } }
+  function aiOff(msg) { ai.on = false; $('ai').checked = false; $('aibox').hidden = true; aiShown(false); schedule(); if (msg) { setTimeout(() => { $('aierr').textContent = msg; $('aierr').hidden = false; }, 0); } }
   const script = (src) => new Promise((ok, no) => { const e = document.createElement('script'); e.src = src; e.onload = ok; e.onerror = () => no(new Error('模型檔下載失敗，請檢查網路')); document.head.append(e); });
   let loading = null;
   $('ai').onchange = async () => {
@@ -250,7 +251,7 @@
     if (!ai.ready) {
       cancel(); status('下載 AI 模型（約 3 MB，僅第一次）…');
       try {
-        loading = loading || (async () => { await script('vendor/tfjs/tf-core.min.js'); await script('vendor/tfjs/tf-backend-webgl.min.js'); await script('ai/model.js'); await script('ai/sr.js'); await AiSr.init(); })();
+        loading = loading || (async () => { await script('vendor/tfjs/tf-core.min.js'); await script('vendor/tfjs/tf-backend-webgl.min.js'); if (navigator.gpu) await script('vendor/tfjs/tf-backend-webgpu.min.js'); await script('ai/model.js'); await script('ai/sr.js'); await AiSr.init(); })();
         await loading; ai.ready = true;
       } catch (e) { loading = null; aiOff('無法啟用 AI 超解析：' + e.message); return; }
     }
