@@ -118,6 +118,18 @@ function kml(n) {
     await load(p, 'a.kml', kml(4)); await p.evaluate(() => __app.map.setZoom(20, { animate: false })); await done(p);
     assert.doesNotMatch(await p.textContent('#status'), /缺漏/);
   });
+  await run('只載入看得到的精細圖磚；平移、返回時沿用', {}, async (p) => {
+    const urls = []; p.on('request', (r) => { const m = /3857\/20\/(.*)/.exec(r.url()); if (m) urls.push(m[1]); });
+    const go = async (f) => { urls.length = 0; await p.evaluate(() => { __app.state.fine = null; }); await f(); await p.waitForFunction(() => __app.state.fine, null, { timeout: 30000 }); return urls.length; };
+    const view = (dx) => () => p.evaluate((d) => __app.map.setView([23.0, 120.22 + d], 19, { animate: false }), dx);
+    const half = await go(view(0)), pan = await go(view(0.0002)), back = await go(view(0));
+    const wide = await go(() => p.evaluate(() => document.querySelector('[data-mode=enh]').click()));
+    const fold = await go(() => p.click('#fold'));
+    console.log('      左右比對 ' + half + ' 張；平移 +' + pan + '；返回 +' + back + '；改全畫面 +' + wide + '；收合面板 +' + fold);
+    assert(half > 0 && pan < half / 2 && back === 0 && wide > 0 && fold > 0);
+    // 完整畫面的 2 倍圖磚都已補齊，且沒有重複下載
+    assert.equal(new Set(urls).size, urls.length);
+  });
   await run('KMZ、Big5、TWD97 TM2、錯誤檔案', {}, async (p) => {
     await load(p, 'a.kmz', zipSync({ 'doc.kml': strToU8(kml(9)) })); await p.waitForFunction(() => __app.cad.features.length === 9);
     await p.click('#clear'); assert.equal(await count(p), 0);

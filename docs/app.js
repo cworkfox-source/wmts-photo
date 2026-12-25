@@ -81,9 +81,20 @@
     return p;
   }
   let pending = new Set(); // 精細圖磚下載中；移動地圖時取消，讓出頻寬
+  const fineCache = new Map(); // 已下載的精細圖磚；平移時沿用，只補新露出的部分
   function fineTile(z, x, y) {
     const im = new Image(); im.crossOrigin = 'anonymous'; pending.add(im);
-    return new Promise((ok, no) => { im.onload = () => { pending.delete(im); ok(im); }; im.onerror = () => { pending.delete(im); no(new Error('load')); }; im.src = url(z, x, y); });
+    return new Promise((ok, no) => { im.onload = () => {
+      pending.delete(im); fineCache.set(z + '/' + y + '/' + x, im);
+      if (fineCache.size > 400) fineCache.delete(fineCache.keys().next().value);
+      ok(im);
+    }; im.onerror = () => { pending.delete(im); no(new Error('load')); }; im.src = url(z, x, y); });
+  }
+  // 某區塊（畫面座標）是否看得到清晰化影像：排除比對線左側與控制面板遮住的部分
+  function seen(l, t, r, b) {
+    const s = map.getSize(), p = $('panel').getBoundingClientRect();
+    if (r <= (state.mode === 'cmp' ? s.x * state.split : 0) || b <= 0 || l >= s.x || t >= s.y) return false;
+    return !(l >= p.left && Math.min(r, s.x) <= p.right && t >= p.top && Math.min(b, s.y) <= p.bottom);
   }
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -135,19 +146,26 @@
       await all;
       if (id !== job) return;
       if (!got) { hideEnh(); status('此範圍或此縮放層級取不到影像，請稍後再試或縮小地圖。', true); return; }
+      const wantFine = sz < MAX_NATIVE && zoom >= 14 && $('fine').checked, list = [];
+      if (wantFine) eachTile(sz + 1, 2, (tx, ty, px, py, s) => {
+        const im = fineCache.get((sz + 1) + '/' + ty + '/' + tx);
+        if (im) cx.drawImage(im, px, py, s, s);
+        else if (seen(px / k, py / k, (px + s) / k, (py + s) / k)) list.push([tx, ty, px, py, s]);
+      });
       const load = performance.now() - t0;
       if (!await show()) return;
       const first = performance.now() - t0, lack = miss ? '；' + miss + ' 張圖磚缺漏' : '';
       state.timing = { load, enhance: calc, total: first, w, h, scale };
       const msg = '清晰化完成 ' + sec(first) + '（運算 ' + sec(calc) + '，影像第 ' + sz + ' 級' + (zoom + RETINA > MAX_NATIVE ? '，已達影像最細層級' : '') + '）';
       // 第二階段：改抓細一級的真實影像，縮到相同大小
-      if (sz >= MAX_NATIVE || zoom < 14 || !$('fine').checked) { status(msg + lack, miss > 0); return; }
+      if (!wantFine) { status(msg + lack, miss > 0); return; }
+      if (!list.length) { state.fine = { total: first, enhance: calc, tiles: 0 }; status('精細影像完成 ' + sec(first) + '（取自第 ' + (sz + 1) + ' 級，運算 ' + sec(calc) + '）' + lack, miss > 0); return; }
       status(msg + '，載入精細影像…');
       await sleep(150);
       if (id !== job) return;
       let fine = 0, shown = 0, finished = false;
       const far = (q) => Math.hypot(q[2] + 64 - w / 2, q[3] + 64 - h / 2);
-      const list = eachTile(sz + 1, 2, (...q) => q).sort((p, q) => far(p) - far(q)); // 由畫面中心向外
+      list.sort((p, q) => far(p) - far(q)); // 由畫面中心向外
       const rest = Promise.all(list.map(([tx, ty, px, py, s]) => fineTile(sz + 1, tx, ty).then((im) => { cx.drawImage(im, px, py, s, s); fine++; }, () => {}))).then(() => { finished = true; });
       while (!finished) { // 尚未到齊前，每 0.8 秒先更新已到的部分
         await Promise.race([rest, sleep(800)]);
@@ -161,7 +179,7 @@
       }
       if (!fine) { status(msg + lack, miss > 0); return; }
       if (!await show()) return;
-      state.fine = { total: performance.now() - t0, enhance: calc };
+      state.fine = { total: performance.now() - t0, enhance: calc, tiles: list.length };
       status('精細影像完成 ' + sec(state.fine.total) + '（取自第 ' + (sz + 1) + ' 級，運算 ' + sec(calc) + '）' + lack, miss > 0);
     } catch (e) {
       if (id === job) { hideEnh(); status('清晰化失敗，目前顯示原始影像。', true); }
@@ -195,9 +213,14 @@
   const setSplit = (v) => { state.split = Math.min(0.97, Math.max(0.03, v)); clip(); };
   sw.onpointerdown = (e) => { sw.setPointerCapture(e.pointerId); e.preventDefault(); sw.focus({ preventScroll: true }); };
   sw.onpointermove = (e) => { if (sw.hasPointerCapture(e.pointerId)) setSplit(e.clientX / map.getSize().x); };
+  sw.onpointerup = sw.onkeyup = schedule; // 比對線移動後補上新露出的精細影像
   sw.onkeydown = (e) => { const d = { ArrowLeft: -0.02, ArrowRight: 0.02 }[e.key]; if (d) { setSplit(state.split + d); e.preventDefault(); } };
   map.on('move zoomend resize', clip);
   map.on('moveend resize', schedule);
+  if (window.ResizeObserver) { // 面板收合後，補上原本被遮住的部分
+    let last = 0;
+    new ResizeObserver(() => { const h = $('panel').offsetHeight; if (h < last - 60) schedule(); last = h; }).observe($('panel'));
+  }
 
   /* ---------- 地籍圖 ---------- */
   const cad = { features: [], raw: [], sel: null, tm2: false, notes: [], bad: 0, empty: 0, bounds: null, names: [] };
